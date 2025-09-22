@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>5‑Minute Sound Reminder</title>
+  <style>
+    :root { --bg:#0b0f16; --fg:#e9eef7; --muted:#9fb3c8; --card:#121826; --accent:#6ea8fe; }
+    * { box-sizing: border-box }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; background: var(--bg); color: var(--fg); }
+    .wrap { max-width: 760px; margin: 0 auto; padding: 28px 20px 56px; }
+    h1 { font-size: clamp(22px, 3vw, 32px); margin: 0 0 10px; letter-spacing: .2px }
+    p.lead { color: var(--muted); margin: 0 0 22px }
+    .card { background: linear-gradient(180deg, rgba(255,255,255,.02), rgba(0,0,0,.2)); border: 1px solid rgba(255,255,255,.08); border-radius: 16px; padding: 18px; box-shadow: 0 10px 30px rgba(0,0,0,.35) }
+    label { display:block; font-weight:600; color: var(--fg); margin-bottom: 8px }
+    .row { display:grid; grid-template-columns: 1fr; gap: 16px }
+    @media (min-width: 700px){ .row{ grid-template-columns: 1.2fr .8fr } }
+    input[type="file"], input[type="range"], select { width: 100% }
+    input[type="file"] { padding: 8px; border:1px dashed rgba(255,255,255,.25); border-radius: 10px; background: rgba(255,255,255,.03) }
+    .btns { display:flex; gap:10px; flex-wrap:wrap; margin-top: 14px }
+    button { -webkit-tap-highlight-color: transparent; appearance:none; border:1px solid rgba(255,255,255,.14); background: var(--card); color: var(--fg); padding:10px 14px; border-radius: 12px; cursor:pointer; font-weight:600 }
+    button.primary { background: var(--accent); color:#071224; border-color: transparent }
+    button.ghost { background: transparent }
+    button:disabled { opacity:.55; cursor:not-allowed }
+    .stack { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+    .pill { display:inline-flex; align-items:center; gap:8px; padding:6px 10px; border-radius:999px; background: rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.08); color: var(--muted) }
+    .grid { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:12px }
+    @media (max-width: 520px){ .grid{ grid-template-columns: 1fr } }
+    .hint { color: var(--muted); font-size: 13px }
+    .mono { font-feature-settings: "tnum" 1, "ss01" 1; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace }
+    footer { margin-top: 24px; color: var(--muted); font-size: 12px }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>5‑Minute Sound Reminder</h1>
+    <p class="lead">Upload a sound, press <b>Start</b>, and it will play every five minutes. Autoplay rules mean you must click a button once to enable audio.</p>
+
+    <div class="card" role="region" aria-label="Controls">
+      <div class="row">
+        <div>
+          <label for="file">Audio file (MP3 / WAV / M4A / OGG)</label>
+          <input id="file" type="file" accept="audio/*" />
+          <div class="btns">
+            <button id="test" class="ghost" disabled>Play test</button>
+            <button id="start" class="primary" disabled>Start</button>
+            <button id="stop" disabled>Stop</button>
+          </div>
+          <div class="stack" style="margin-top:10px">
+            <div class="pill mono">Next play in: <span id="countdown">—:—</span></div>
+            <div class="pill mono">Plays every: <span id="intervalLabel">5:00</span></div>
+            <div class="pill mono">Last played: <span id="last">never</span></div>
+          </div>
+        </div>
+        <div>
+          <label for="volume">Volume</label>
+          <input id="volume" type="range" min="0" max="1" step="0.01" value="1" />
+          <div class="hint">Tip: Keep the tab in the foreground on mobile; background tabs may throttle timers.</div>
+          <div class="hint" style="margin-top:8px">If playback fails (e.g., strict autoplay), a short fallback beep will play instead.</div>
+        </div>
+      </div>
+    </div>
+
+    <footer>
+      <div>Made with plain HTML, CSS, and JavaScript. No libraries required.</div>
+    </footer>
+  </div>
+
+  <audio id="player" preload="auto" crossorigin="anonymous"></audio>
+
+  <script>
+    (function(){
+      const fileInput = document.getElementById('file');
+      const player = document.getElementById('player');
+      const startBtn = document.getElementById('start');
+      const stopBtn = document.getElementById('stop');
+      const testBtn = document.getElementById('test');
+      const vol = document.getElementById('volume');
+      const countdownEl = document.getElementById('countdown');
+      const lastEl = document.getElementById('last');
+      const intervalLabel = document.getElementById('intervalLabel');
+
+      // 5 minutes in ms
+      const PERIOD = 5 * 60 * 1000; // 300000
+      intervalLabel.textContent = formatMMSS(PERIOD);
+
+      let timer = null;      // countdown updater
+      let nextAt = null;     // timestamp of next play
+      let running = false;   // whether schedule is active
+      let objectUrl = null;  // blob URL for uploaded file
+
+      // Unlock audio on first user gesture in Safari/iOS
+      let audioUnlocked = false;
+      const unlock = () => { if (!audioUnlocked) { player.play().then(()=> player.pause()).catch(()=>{}); audioUnlocked = true; } };
+
+      // UI state helpers
+      function setButtons(){
+        startBtn.disabled = !(objectUrl) || running === true;
+        stopBtn.disabled = running === false;
+        testBtn.disabled = !(objectUrl);
+      }
+
+      // Format mm:ss
+      function formatMMSS(ms){
+        const s = Math.max(0, Math.round(ms/1000));
+        const mm = Math.floor(s/60).toString().padStart(1,'0');
+        const ss = (s%60).toString().padStart(2,'0');
+        return mm + ':' + ss;
+      }
+
+      // Play the chosen sound; if it fails, try a fallback beep
+      async function playSound(){
+        try {
+          player.currentTime = 0;
+          await player.play();
+        } catch(err){
+          // Fallback beep using Web Audio API
+          try{
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = 880; // A5
+            gain.gain.value = parseFloat(vol.value) || 1;
+            osc.connect(gain).connect(ctx.destination);
+            osc.start();
+            setTimeout(()=>{ osc.stop(); ctx.close(); }, 600);
+          }catch(e){ /* give up silently */ }
+        }
+        lastEl.textContent = new Date().toLocaleTimeString();
+      }
+
+      // Start scheduler
+      function start(){
+        unlock();
+        running = true;
+        nextAt = Date.now(); // play immediately, then every 5 minutes
+        tick();
+        timer = setInterval(tick, 250);
+        setButtons();
+      }
+
+      // Stop scheduler
+      function stop(){
+        running = false;
+        if (timer) clearInterval(timer);
+        timer = null;
+        nextAt = null;
+        countdownEl.textContent = '—:—';
+        setButtons();
+      }
+
+      // Tick function updates countdown and triggers play when due
+      function tick(){
+        const now = Date.now();
+        if (now >= nextAt){
+          playSound();
+          nextAt = now + PERIOD; // schedule next
+        }
+        countdownEl.textContent = formatMMSS(nextAt - now);
+      }
+
+      // Handle file selection
+      fileInput.addEventListener('change', ()=>{
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        objectUrl = URL.createObjectURL(f);
+        player.src = objectUrl;
+        setButtons();
+      });
+
+      // Volume control
+      vol.addEventListener('input', ()=>{ player.volume = parseFloat(vol.value) || 1; });
+      player.volume = parseFloat(vol.value) || 1;
+
+      // Buttons
+      startBtn.addEventListener('click', start);
+      stopBtn.addEventListener('click', stop);
+      testBtn.addEventListener('click', async ()=>{ unlock(); await playSound(); });
+
+      // Clean up on unload
+      window.addEventListener('beforeunload', ()=>{ if (objectUrl) URL.revokeObjectURL(objectUrl); });
+    })();
+  </script>
+</body>
+</html>
